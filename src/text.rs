@@ -42,15 +42,17 @@ pub fn span(seconds: f64) -> String {
 
 /// Process names and paths are chosen by other people. Nothing in them may move the
 /// cursor, change colours or turn the direction of the text.
+pub fn safe(c: char) -> char {
+    match c {
+        '\n' | '\t' => ' ',
+        '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => '?',
+        c if c.is_control() => '?',
+        c => c,
+    }
+}
+
 pub fn clean(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            '\n' | '\t' => ' ',
-            '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => '?',
-            c if c.is_control() => '?',
-            c => c,
-        })
-        .collect()
+    s.chars().map(safe).collect()
 }
 
 /// Cells a character takes in a terminal.

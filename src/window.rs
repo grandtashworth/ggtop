@@ -105,7 +105,7 @@ impl Window {
             let mut data = vec![0; rows * a.w * 4];
             for (line, y) in data.chunks_exact_mut(a.w * 4).zip(from..) {
                 let row = &self.painter.pixels[y * self.painter.w + a.x..][..a.w];
-                line.chunks_exact_mut(4).zip(row).for_each(|(to, p)| to.copy_from_slice(&p.to_le_bytes()));
+                line.as_chunks_mut().0.iter_mut().zip(row).for_each(|(to, p)| *to = p.to_le_bytes());
             }
             let (w, h, x, y) = (a.w as u16, rows as u16, a.x as i16, from as i16);
             self.x.put_image(ImageFormat::Z_PIXMAP, self.id, self.gc, w, h, x, y, 0, self.depth, &data).map_err(bad)?;

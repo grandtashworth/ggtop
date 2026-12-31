@@ -260,13 +260,29 @@ class Real(unittest.TestCase):
     def test_names_cannot_draw(self):
         with tempfile.TemporaryDirectory() as d:
             evil = d + "/\x1b]0;owned\x07\x1b[31mx"
-            shutil.copy(shutil.which("sleep"), evil)
-            p = subprocess.Popen([evil, "300"])
+            # Not sleep: on some systems all of coreutils is one program that looks at its name.
+            shutil.copy(shutil.which("bash"), evil)
+            p = subprocess.Popen([evil, "-c", "read x"], stdin=subprocess.PIPE)
+            self.addCleanup(p.stdin.close)
             self.addCleanup(p.wait)
             self.addCleanup(p.kill)
             _, fd = self.start(str(p.pid))
             # The glass refuses every sequence that is not ggtop's own.
             self.assertIn("?]0;owned??[31mx", self.shows(fd, r"Threads"))
+
+    def test_an_ended_process_cannot_draw(self):
+        pid = os.fork()
+        if pid == 0:
+            with open("/proc/self/comm", "w") as f:
+                f.write("\x1b]0;z\x07\x1b[31m")
+            os._exit(0)
+        self.addCleanup(os.waitpid, pid, 0)
+        while ") Z " not in pathlib.Path(f"/proc/{pid}/stat").read_text():
+            time.sleep(.01)
+        _, fd = self.start(str(pid))
+        page = self.shows(fd, r"Threads")
+        self.assertIn("?]0;z??[31m", page)
+        self.assertIn("ended, not collected", page)
 
     def test_colours(self):
         _, fd = self.start(env={"GGTOP_COLOURS": "grandt", "COLORTERM": "truecolor"})

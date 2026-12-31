@@ -1061,7 +1061,11 @@ impl App {
             page.order.clear();
             return;
         };
-        let cmd = if f.command.is_empty() { format!("{} (part of the kernel)", t.comm) } else { f.command.clone() };
+        let cmd = match f.command.as_str() {
+            "" if t.kernel => format!("{} (part of the kernel)", t.comm),
+            "" => t.comm.clone(),
+            c => c.to_string(),
+        };
         c.put(a.x, y, a.w, &cmd, Ink::Text, true);
         y += 1;
         let age = self.system.uptime - p.started as f64 / sys::ticks();

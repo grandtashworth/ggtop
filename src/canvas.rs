@@ -1,6 +1,6 @@
 //! A page as cells. The terminal prints it as text, the window paints it.
 
-use crate::text::width;
+use crate::text::{safe, width};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Ink {
@@ -92,7 +92,8 @@ impl Canvas {
         let cut = x + all > end;
         let stop = if cut { end - 1 } else { end };
         let mut at = x;
-        for c in s.chars() {
+        // The last gate before the terminal: whatever a page forgot stops here.
+        for c in s.chars().map(safe) {
             let n = width(c);
             if n == 0 {
                 continue;
@@ -248,6 +249,13 @@ mod tests {
         let mut c = page(4, 2);
         c.graph(Area::new(0, 0, 4, 2), &[9.0, 0.0, 0.001, 0.5, 1.0], Ink::Accent);
         assert_eq!((c.line(0), c.line(1)), ("   █".into(), " ▁██".into()));
+    }
+
+    #[test]
+    fn no_control_code_gets_through() {
+        let mut c = page(20, 1);
+        c.put(0, 0, 20, "\x1b[2J\u{9b}\0a\u{202e}b\r", Ink::Text, false);
+        assert_eq!(c.line(0), "?[2J??a?b?");
     }
 
     #[test]

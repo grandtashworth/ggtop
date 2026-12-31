@@ -16,7 +16,7 @@ In `--keys`: `>` Enter, `<` Esc, `_` down, `^` up, `~` waits and looks again.
 - The budget is the point: 0.5% of a core, 50 MB. Anything repeated and dear runs in a `Job` (`budget.rs`), which stretches its interval by what it costs. Never read `smaps`, `fd` or `io` of all processes at each beat.
 - A share needs two looks. Looks closer than `SHORTEST` are ignored, or opening a page would show 0%.
 - A choice is kept by what it is (`To`), not by its row: rows move under the hand.
-- Everything a process can choose (its name, paths, arguments) goes through `text::clean` before it is shown. Environment values are never read into the page.
+- Everything a process can choose (its name, paths, arguments) goes through `text::clean`, and `Canvas::put` stops what was forgotten. Environment values are never read into the page.
 - `sys::signal` takes a handle first and then compares the start time, so a reused number is never hit. Keep that order.
 - Terminal colours: use faint for quiet text, not "bright black", which is invisible in Solarized.
 - `unsafe` only in `sys.rs`.
