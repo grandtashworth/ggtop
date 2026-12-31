@@ -62,7 +62,7 @@ sudo install ggtop-x86_64-linux/ggtop /usr/local/bin/
 
 On ARM (a Raspberry Pi with a 64-bit system, Graviton) take `ggtop_arm64.deb` or `ggtop-aarch64-linux.tar.gz`. With Rust: `cargo install --git https://github.com/grandtashworth/ggtop`.
 
-Every file was built on GitHub from the source you see. To check one: `gh attestation verify ggtop_amd64.deb --repo grandtashworth/ggtop`.
+Every file was built on GitHub from the source you see. To check one: `gh attestation verify ggtop_amd64.deb --repo grandtashworth/ggtop` (needs `gh` 2.49 or newer).
 
 ## Using it
 
