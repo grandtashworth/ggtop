@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ggtop
+GenericName=System Monitor
+Comment=What is happening on this computer now, and why
+Exec=ggtop --window
+Icon=ggtop
+Categories=System;Monitor;
+Keywords=cpu;memory;process;task;monitor;htop;
+StartupWMClass=ggtop

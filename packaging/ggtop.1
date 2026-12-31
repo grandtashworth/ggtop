@@ -1,0 +1,94 @@
+.Dd December 31, 2026
+.Dt GGTOP 1
+.Os
+.Sh NAME
+.Nm ggtop
+.Nd what is happening on this computer now, and why
+.Sh SYNOPSIS
+.Nm
+.Op Fl -window | Fl -once
+.Op Fl -colours Ar name
+.Op Fl -proc Ar dir
+.Op Fl -sys Ar dir
+.Op Ar program | process
+.Nm
+.Fl -save
+.Op Fl -colours Ar name
+.Op Fl -execute
+.Sh DESCRIPTION
+.Nm
+says in plain words what the computer is busy with.
+Enter or a click goes one step down: to the processor, memory, disk or network,
+to a program, to one of its processes, and to a single thread.
+Esc comes back up.
+.Pp
+It measures what it costs itself, shows it at the bottom right, and looks less
+often when looking gets dear.
+Its budget is half a percent of one core.
+.Bl -tag -width Ds
+.It Fl w , Fl -window
+Open a window of its own, on X11 or on Wayland through XWayland.
+.It Fl -once
+Print a summary and end.
+.It Fl -colours Ar name
+.Cm terminal
+uses the colours of the terminal,
+.Cm grandt
+those of Grandt Gruppe, and
+.Cm none
+no colours.
+.It Fl -save
+Show the line that keeps the colours, and the dotfile it belongs in.
+With
+.Fl -execute ,
+write it.
+.It Fl -proc Ar dir , Fl -sys Ar dir
+Read another
+.Pa /proc
+and
+.Pa /sys ,
+such as those of the host from inside a container.
+.El
+.Sh KEYS
+.Bl -tag -width "arrows" -compact
+.It arrows
+choose
+.It Enter
+open
+.It Esc
+back
+.It Tab
+next part of a process
+.It 1 2 3 4
+processor, memory, disk, network
+.It /
+find by name
+.It o
+order by processor or by memory
+.It g
+programs, or each process on its own
+.It k
+end a process, after asking
+.It c
+next colours
+.It s
+keep the colours, after asking
+.It ?\&
+all keys
+.It q
+quit
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev GGTOP_COLOURS
+As
+.Fl -colours .
+.It Ev NO_COLOR
+When set, no colours are used unless
+.Ev GGTOP_COLOURS
+asks for them.
+.El
+.Sh NOTES
+Files, connections, memory maps and disk use of a process are visible only to
+its owner and to root.
+Of environment variables only the names are shown.

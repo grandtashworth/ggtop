@@ -1,0 +1,46 @@
+[package]
+name = "ggtop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "What is happening on this computer now, and why. A system monitor on a budget: half a percent of one core."
+license = "GPL-3.0-only"
+repository = "https://github.com/grandtashworth/ggtop"
+authors = ["Grandt Ashworth <github@grandtgruppe.com>"]
+readme = "README.md"
+exclude = ["docs/*", ".github/*"]
+
+[features]
+default = ["window"]
+# The window for a graphical desktop. Without it: text only, and libc is the only dependency.
+window = ["dep:x11rb", "dep:ab_glyph"]
+
+[dependencies]
+libc = "0.2"
+x11rb = { version = "0.13", default-features = false, features = ["resource_manager"], optional = true }
+ab_glyph = { version = "0.2", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_code = "deny"
+
+[package.metadata.deb]
+maintainer = "Grandt Ashworth <github@grandtgruppe.com>"
+section = "admin"
+priority = "optional"
+depends = ""
+extended-description = "ggtop says in plain words what a computer is busy with, and lets you go down from there: to the program, its processes, their threads, files and connections. It keeps itself to half a percent of one core."
+assets = [
+  ["target/release/ggtop", "usr/bin/", "755"],
+  ["packaging/ggtop.desktop", "usr/share/applications/", "644"],
+  ["packaging/ggtop.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["packaging/ggtop.1", "usr/share/man/man1/", "644"],
+  ["README.md", "usr/share/doc/ggtop/", "644"],
+  ["assets/OFL-ibmplexmono.txt", "usr/share/doc/ggtop/", "644"],
+]

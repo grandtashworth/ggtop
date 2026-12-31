@@ -1,0 +1,5 @@
+/target
+/dist
+CLAUDE.local.md
+metrics.json
+__pycache__/

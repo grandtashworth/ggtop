@@ -1,0 +1,7 @@
+name: An idea
+description: Something ggtop should show or do
+body:
+  - type: textarea
+    id: idea
+    attributes: { label: What would you like to find out, and when? }
+    validations: { required: true }

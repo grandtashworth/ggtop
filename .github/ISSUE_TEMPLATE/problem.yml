@@ -1,0 +1,17 @@
+name: Something is wrong
+description: A wrong number, a broken page, or ggtop using too much
+body:
+  - type: textarea
+    id: what
+    attributes: { label: What happened, and what did you expect? }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: "What does ggtop --version say?" }
+    validations: { required: true }
+  - type: input
+    id: where
+    attributes: { label: "Which Linux, and which terminal or desktop?", placeholder: "Debian 13, kernel 6.12, xfce4-terminal" }
+  - type: textarea
+    id: once
+    attributes: { label: "ggtop --once, if it helps", description: "It lists the names of running programs. Take out what is private.", render: text }

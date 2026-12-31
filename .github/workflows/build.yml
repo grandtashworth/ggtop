@@ -1,0 +1,111 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
+      - name: The oldest Rust it promises
+        run: |
+          v=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$v" --profile minimal
+          cargo +"$v" check --locked
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq desktop-file-utils mandoc >/dev/null
+          desktop-file-validate packaging/ggtop.desktop
+          mandoc -Tlint -Werror packaging/ggtop.1
+
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runs: ubuntu-latest }
+          - { arch: aarch64, runs: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runs }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/cargo-deb
+          key: ${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+      - run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add ${{ matrix.arch }}-unknown-linux-musl
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-tools xvfb xdotool imagemagick >/dev/null
+      - run: cargo test --locked
+      - run: cargo build --locked --release --target ${{ matrix.arch }}-unknown-linux-musl
+      - name: The program, the window and the budget
+        env:
+          SHOTS: ${{ github.workspace }}/shots
+        run: tests/all.sh target/${{ matrix.arch }}-unknown-linux-musl/release/ggtop
+      - name: Pack
+        run: |
+          t=${{ matrix.arch }}-unknown-linux-musl
+          command -v cargo-deb || cargo install cargo-deb --locked --version 3.6.3
+          cargo deb --locked --no-build --no-strip --target $t --output dist/ggtop_${{ matrix.arch == 'x86_64' && 'amd64' || 'arm64' }}.deb
+          d=ggtop-${{ matrix.arch }}-linux; mkdir $d
+          cp target/$t/release/ggtop README.md LICENSE CHANGELOG.md packaging/ggtop.1 packaging/ggtop.desktop packaging/ggtop.svg assets/OFL-ibmplexmono.txt $d/
+          tar czf dist/$d.tar.gz --owner=0 --group=0 $d
+          sudo dpkg -i dist/*.deb && ggtop --version && ggtop --once && man -w ggtop
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shots-${{ matrix.arch }}
+          path: shots
+          if-no-files-found: ignore
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [lint, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: The tag, the program and the list of changes must agree
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          grep -qx "version = \"$v\"" Cargo.toml
+          grep -q "^## \[$v\]" CHANGELOG.md
+          awk -v v="## [$v]" 'index($0,v)==1{on=1;next} /^## \[|^\[/{on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "ggtop ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
