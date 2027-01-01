@@ -50,12 +50,15 @@ The pictures show the window, on a made-up server. The terminal has the same pag
 
 ## Install
 
-**Debian, Ubuntu**
+**Debian 12, Ubuntu 22.04 or newer**
 
 ```sh
-curl -fLO https://github.com/grandtashworth/ggtop/releases/latest/download/ggtop_amd64.deb
-sudo apt install ./ggtop_amd64.deb
+sudo wget -O /etc/apt/sources.list.d/ggtop.sources https://grandtashworth.github.io/ggtop/ggtop.sources
+sudo apt update
+sudo apt install ggtop
 ```
+
+New versions then come with `sudo apt upgrade`. The one file holds the address and the key the packages are signed with. Only want this version? Take the [`.deb`](https://github.com/grandtashworth/ggtop/releases/latest/download/ggtop_amd64.deb).
 
 **Any other Linux.** It is one file that needs nothing else, from Alpine to a rescue system:
 

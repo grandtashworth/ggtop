@@ -25,3 +25,4 @@ In `--keys`: `>` Enter, `<` Esc, `_` down, `^` up, `~` waits and looks again.
 - `unsafe` only in `sys.rs`.
 - Public pictures come from `tools/demo.py`, never from a real computer.
 - A release: version in `Cargo.toml`, an entry in `CHANGELOG.md`, tag `vX.Y.Z`. File names in a release are fixed, the README links to them.
+- The apt repository: `tools/apt.sh` makes it, `tests/apt.sh` tries it in containers, `.github/workflows/apt.yml` checks that each package came from our own build, signs and publishes it after every release. The signing key is `.ggtop_apt.key` in Grandt's key folder and the secret `APT_KEY` of the environment `github-pages`, which only `main` may use. A new key means a new `ggtop.sources` on every computer, so don't.

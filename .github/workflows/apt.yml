@@ -1,0 +1,67 @@
+# The apt repository, from the packages of the last releases.
+# build.yml starts it after a release; it can also be started by hand.
+name: apt
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Packages of the last five releases, each proven to be from our own build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq apt-utils >/dev/null
+          mkdir debs
+          for t in $(gh release list --limit 5 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName'); do
+            gh release download "$t" --pattern '*.deb' --dir "in/$t"
+            for f in in/$t/*.deb; do
+              gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build.yml" --source-ref "refs/tags/$t"
+              mv "$f" "debs/$t-$(basename "$f")"
+            done
+          done
+          ls debs
+      - name: Try it with a key for the occasion
+        run: tests/apt.sh debs debian:trixie-slim ubuntu:24.04
+      - name: Sign
+        env:
+          APT_KEY: ${{ secrets.APT_KEY }}
+        run: |
+          export GNUPGHOME=$(mktemp -d)
+          printf '%s\n' "$APT_KEY" | gpg -q --batch --import
+          tools/apt.sh debs site
+          gpgconf --kill all; rm -rf "$GNUPGHOME"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
+      - name: Install it the way people do
+        run: |
+          want=$(ls debs | sort -V | tail -1 | sed 's/^v//; s/-ggtop.*//')
+          for i in $(seq 20); do
+            sudo wget -qO /etc/apt/sources.list.d/ggtop.sources "${{ steps.deploy.outputs.page_url }}ggtop.sources" \
+              && sudo apt-get update -qq && sudo apt-get install -y -qq ggtop >/dev/null \
+              && [ "$(ggtop --version)" = "ggtop $want" ] && echo "ggtop $want" && exit 0
+            sleep 15
+          done
+          exit 1
