@@ -226,7 +226,11 @@ fn run(a: Args) -> Result<(), String> {
         app.system.look();
         app.table.look();
         app.gpus.look(true, false);
-        return once(&app).map_err(|e| e.to_string());
+        return match once(&app) {
+            // `| head` has read enough.
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+            r => r.map_err(|e| e.to_string()),
+        };
     }
     if let Some(to) = a.snapshot {
         return snapshot(app, &to, a.size.unwrap_or((120, 40)), &a.keys, a.scale);

@@ -331,6 +331,12 @@ class Commands(unittest.TestCase):
         r = self.run_it("--once")
         self.assertEqual(r.returncode, 0)
         self.assertRegex(r.stdout, r"Processor +\d+% of \d+ cores")
+        # Somebody who stops reading, such as `head`, is no fault.
+        gone, end = os.pipe()
+        os.close(gone)
+        r = subprocess.run([GGTOP, "--once"], stdout=end, stderr=subprocess.PIPE, text=True)
+        os.close(end)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def test_mistakes(self):
         for a, says in ((["--nonsense"], "does not know"), (["--proc"], "needs a value"), (["--proc", "/nowhere"], "Linux only"),

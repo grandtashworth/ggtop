@@ -2,6 +2,11 @@
 
 What is new in each version. [Keep a Changelog](https://keepachangelog.com), [SemVer](https://semver.org).
 
+## [0.2.2] - 2027-01-01
+
+- **An apt repository** for Debian and Ubuntu: new versions arrive with `apt upgrade`. [How to add it](https://github.com/grandtashworth/ggtop#install).
+- `ggtop --once | head` no longer ends with a complaint.
+
 ## [0.2.1] - 2027-01-01
 
 - The network page says "Linux itself" where no process is behind a port, such as that of the NFS server, instead of "not visible".

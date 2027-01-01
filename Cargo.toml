@@ -1,6 +1,6 @@
 [package]
 name = "ggtop"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.88"
 description = "What is happening on this computer now, and why. A system monitor on a budget: half a percent of one core."
