@@ -47,6 +47,12 @@ check("an ordinary user sees the files of a process of root", secret in p, p)
 p = run(str(target.pid), "--snapshot", "-", "--keys", "~").stdout
 check("and everything else about it", "only root" not in p.lower() and "Only root" not in p, p)
 
+web = subprocess.Popen([sys.executable, "-c", "import socket,time; s=socket.create_server(('127.0.0.1', 47111)); time.sleep(300)"])
+time.sleep(1)
+p = run("--snapshot", "-", "--size", "120x200", "--keys", "4~~")
+check("and who listens on the network", re.search(r"python\S* .*47111", p.stdout) and "not visible" not in p.stdout, p.stdout + p.stderr)
+web.kill()
+
 # It cannot be used for more.
 p = run("--proc", "/proc", str(target.pid), "--snapshot", "-", "--keys", "\t~").stdout
 check("with files of the person's choice it has no rights", secret not in p and "Only root" in p, p)

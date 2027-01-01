@@ -969,11 +969,8 @@ impl App {
             c.put(a.x + 17, y, a.w - 17, &t, Ink::Dim, false);
             y += 1;
         }
-        let sig = self
-            .system
-            .signal
-            .as_ref()
-            .map(|(n, d)| format!("{n} hears its access point {}: {d:.0} dBm", now::hears(*d)));
+        let sig =
+            self.system.signal.as_ref().map(|(n, d)| format!("Wi-Fi signal on {n}: {} ({d:.0} dBm)", now::hears(*d)));
         let again = (self.system.resent > 0.001)
             .then(|| format!("{} of what was sent had to be sent again", part(self.system.resent)));
         let t: Vec<String> = [sig, again].into_iter().flatten().collect();
@@ -1005,7 +1002,13 @@ impl App {
         }
         self.list(c, below(a, y + 1), &LINKS, to, page, |i| {
             let (l, p) = list[i];
-            let mut r = vec![p.as_ref().map_or(("not visible".into(), Ink::Dim), |p| (p.1.clone(), Ink::Text))];
+            // Seeing all and finding nobody: the NFS server is such a one.
+            let nobody = match sys::sees_all() {
+                false => "not visible",
+                true if l.state == "listens" => "Linux itself",
+                true => "no process",
+            };
+            let mut r = vec![p.as_ref().map_or((nobody.into(), Ink::Dim), |p| (p.1.clone(), Ink::Text))];
             r.extend(link_row(l));
             r
         });

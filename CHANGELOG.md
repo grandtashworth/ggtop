@@ -2,6 +2,10 @@
 
 What is new in each version. [Keep a Changelog](https://keepachangelog.com), [SemVer](https://semver.org).
 
+## [0.2.1] - 2027-01-01
+
+- The network page says "Linux itself" where no process is behind a port, such as that of the NFS server, instead of "not visible".
+
 ## [0.2.0] - 2027-01-01
 
 More to see, arranged the way you want it, and no sudo.
