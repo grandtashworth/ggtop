@@ -93,6 +93,43 @@ try:
     check("it is still there", app.poll() is None)
     run("xdotool", "key", "q")
     check("q ends it", app.wait(5) == 0)
+
+    # Two small ones, each put somewhere, kept with a name, and there again.
+    wm = subprocess.Popen(["openbox"], stderr=subprocess.DEVNULL)
+    time.sleep(2)
+    home = tempfile.mkdtemp()
+    os.environ.update(HOME=home, SHELL="/bin/bash")
+    base = [ggtop, "--window", "--proc", d + "/proc", "--sys", d + "/sys"]
+
+    def where(title):
+        w = run("xdotool", "search", "--sync", "--onlyvisible", "--name", f"^{title}$").split()[0]
+        time.sleep(1.5)
+        # Not xdotool: it counts the frame twice.
+        g = run("xwininfo", "-id", w)
+        return w, tuple(int(re.search(k + r":\s+(-?\d+)", g).group(1)) for k in ("upper-left X", "upper-left Y", "Width", "Height"))
+
+    one = subprocess.Popen(base + ["gpu", "--geometry", "60x10+900+100"])
+    w1, at = where("ggtop gpu")
+    check(f"it opens where it is told to {at}", abs(at[0] - 900) < 3 and abs(at[1] - 100) < 3)
+    run("xdotool", "windowmove", w1, "1000", "500")
+    time.sleep(1)
+    moved = where("ggtop gpu")[1]
+    run("xdotool", "windowactivate", "--sync", w1)
+    for k in "s c o r n e r Return".split():
+        run("xdotool", "key", k)
+    time.sleep(1)
+    print("     kept:", open(home + "/.bashrc" if os.path.exists(home + "/.bashrc") else home + "/.profile").read().split("\n")[1])
+    two = subprocess.Popen(base + ["disk", "network", "--geometry", "70x8+20+600"])
+    where("ggtop disk network")
+    run("import", "-window", "root", f"{shots}/two.png")
+    check("two stand side by side", one.poll() is None and two.poll() is None)
+    one.terminate()
+    one.wait(5)
+    again = subprocess.Popen(base + ["corner"])
+    back = where("ggtop corner")[1]
+    check(f"a kept one comes back to its place {moved} {back}", all(abs(a - b) < 3 for a, b in zip(moved, back)))
+    for p in (two, again, wm):
+        p.terminate()
 finally:
     app.kill()
     x.terminate()

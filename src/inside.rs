@@ -77,7 +77,7 @@ pub struct Inside {
     last_threads: Option<Instant>,
 }
 
-pub const ROOT_ONLY: &str = "Only root and its owner may see this. Start ggtop with sudo.";
+pub const ROOT_ONLY: &str = "Only root and its owner see this. How to change that: ggtop --help";
 
 fn refused<T>(_: std::io::Error) -> Result<T, String> {
     Err(ROOT_ONLY.into())

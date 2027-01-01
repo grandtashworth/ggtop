@@ -1,4 +1,4 @@
-.Dd December 31, 2026
+.Dd January 1, 2027
 .Dt GGTOP 1
 .Os
 .Sh NAME
@@ -10,11 +10,16 @@
 .Op Fl -colours Ar name
 .Op Fl -proc Ar dir
 .Op Fl -sys Ar dir
-.Op Ar program | process
+.Op Fl -geometry Ar place
+.Op Ar panel ... | layout | program | process
 .Nm
-.Fl -save
+.Fl -save | Fl -save-as Ar name
 .Op Fl -colours Ar name
+.Op Fl -geometry Ar place
 .Op Fl -execute
+.Op Ar panel ...
+.Nm
+.Fl -layouts | Fl -forget Ar name Op Fl -execute
 .Sh DESCRIPTION
 .Nm
 says in plain words what the computer is busy with.
@@ -25,6 +30,12 @@ Esc comes back up.
 It measures what it costs itself, shows it at the bottom right, and looks less
 often when looking gets dear.
 Its budget is half a percent of one core.
+.Pp
+The panels of the first page are
+.Cm summary , cpu , memory , gpu , disk , network , cores , sensors , space , waiting
+and
+.Cm programs .
+Named on the command line, only those are shown, in that order.
 .Bl -tag -width Ds
 .It Fl w , Fl -window
 Open a window of its own, on X11 or on Wayland through XWayland.
@@ -37,8 +48,18 @@ uses the colours of the terminal,
 those of Grandt Gruppe, and
 .Cm none
 no colours.
-.It Fl -save
-Show the line that keeps the colours, and the dotfile it belongs in.
+.It Fl g , Fl -geometry Ar place
+Columns, rows and place of the window, such as
+.Cm 60x14+1800+0 .
+.It Fl p , Fl -program Ar name
+Begin with a program that is called like a panel or a layout.
+.It Fl -layouts
+List the saved layouts.
+.It Fl -forget Ar name
+Remove one.
+.It Fl -save , Fl -save-as Ar name
+Keep the given panels, colours and geometry, as the usual start or as a layout.
+Shows the lines and the dotfile they belong in.
 With
 .Fl -execute ,
 write it.
@@ -59,8 +80,12 @@ open
 back
 .It Tab
 next part of a process
-.It 1 2 3 4
-processor, memory, disk, network
+.It 1 to 6
+processor, memory, disk, network, graphics, sensors
+.It e
+choose the panels
+.It x
+remove the chosen panel
 .It /
 find by name
 .It o
@@ -72,7 +97,7 @@ end a process, after asking
 .It c
 next colours
 .It s
-keep the colours, after asking
+keep panels, colours and place, after asking
 .It ?\&
 all keys
 .It q
@@ -83,6 +108,8 @@ quit
 .It Ev GGTOP_COLOURS
 As
 .Fl -colours .
+.It Ev GGTOP_PANELS
+The usual panels, with commas.
 .It Ev NO_COLOR
 When set, no colours are used unless
 .Ev GGTOP_COLOURS
@@ -91,4 +118,11 @@ asks for them.
 .Sh NOTES
 Files, connections, memory maps and disk use of a process are visible only to
 its owner and to root.
+Installed with the setuid bit,
+.Nm
+shows them to everybody.
+It gives up root at once, keeps only the right to read, and uses that only
+while it reads.
+Ending a process of somebody else still needs
+.Xr sudo 8 .
 Of environment variables only the names are shown.

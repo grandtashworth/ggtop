@@ -2,6 +2,19 @@
 
 What is new in each version. [Keep a Changelog](https://keepachangelog.com), [SemVer](https://semver.org).
 
+## [0.2.0] - 2027-01-01
+
+More to see, arranged the way you want it, and no sudo.
+
+- **Graphics cards**: load, memory, temperature, fan, power, clocks, why it slows down, and the programs that use it. NVIDIA through its own `nvidia-smi`, AMD and Intel directly. What NVIDIA's tool costs counts as ggtop's own.
+- **Sensors**: temperatures and how near they are to their limit, fans, batteries, the processor's power.
+- **Panels**: `e` adds, removes and moves them, `x` removes the chosen one. New ones: graphics card, cores, sensors, disk space, and what programs wait for.
+- **Panels on the command line**: `ggtop gpu`, `ggtop cpu gpu network`. A small window or terminal shows only those.
+- **Layouts**: `s` keeps panels, colours and a window's place, with a name if you like: `ggtop NAME`. Also `--save-as`, `--layouts`, `--forget` and `--geometry`.
+- **No sudo**: the `.deb` installs ggtop with the setuid bit. It gives up root at once and keeps only the right to look. Every user of the computer can then see inside every process. [How it works and how to switch it off](https://github.com/grandtashworth/ggtop#without-sudo).
+- Also new: speed of the processor, Wi-Fi signal, data the network lost, open files. And it says when a graphics card or the processor is too hot, a RAID set misses a disk, or the Wi-Fi is very weak.
+- Changed: what was saved counts at once, not only in new terminals. A program that is called like a panel is opened with `-p`.
+
 ## [0.1.0] - 2026-12-31
 
 The first version.

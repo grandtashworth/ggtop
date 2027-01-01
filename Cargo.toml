@@ -1,6 +1,6 @@
 [package]
 name = "ggtop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "What is happening on this computer now, and why. A system monitor on a budget: half a percent of one core."
@@ -35,9 +35,9 @@ maintainer = "Grandt Ashworth <github@grandtgruppe.com>"
 section = "admin"
 priority = "optional"
 depends = ""
-extended-description = "ggtop says in plain words what a computer is busy with, and lets you go down from there: to the program, its processes, their threads, files and connections. It keeps itself to half a percent of one core."
+extended-description = "ggtop says in plain words what a computer is busy with, and lets you go down from there: to the program, its processes, their threads, files and connections. It keeps itself to half a percent of one core. It is installed with the setuid bit so that everybody can see every process without sudo; it gives up root at once and keeps only the right to read."
 assets = [
-  ["target/release/ggtop", "usr/bin/", "755"],
+  ["target/release/ggtop", "usr/bin/", "4755"],
   ["packaging/ggtop.desktop", "usr/share/applications/", "644"],
   ["packaging/ggtop.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["packaging/ggtop.1", "usr/share/man/man1/", "644"],

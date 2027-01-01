@@ -1,10 +1,17 @@
 //! The pages, and the way down from one to the next.
 
+mod devices;
+mod now;
+
 use crate::budget::{Job, Own};
 use crate::canvas::{Area, Back, Canvas, Ink};
-use crate::findings::{About, Finding, Level, calm, findings};
-use crate::input::{Colours, Event};
+use crate::findings::{About, Finding, Level, findings};
+use crate::gpu::Gpus;
+use crate::input::{Colours, Event, Place};
 use crate::inside::{self, Deepest, Inside, Link, ROOT_ONLY, waiting_for};
+use crate::panels::Panel;
+use crate::prefs::{Keep, Layout};
+use crate::sensors::Sensors;
 use crate::system::System;
 use crate::table::{Program, Table};
 use crate::text::{bytes, count, many, rate, span};
@@ -18,6 +25,9 @@ enum To {
     Memory,
     Disk,
     Net,
+    Gpu,
+    Sensors,
+    Panel(Panel),
     Program(String),
     Process(i32, u64),
     Thread(i32),
@@ -33,6 +43,8 @@ enum View {
     Memory,
     Disk,
     Net,
+    Gpu,
+    Sensors,
     Program(String),
     Process(Box<Inside>),
     Thread(i32, i32, Option<Box<Deepest>>),
@@ -51,14 +63,31 @@ struct Page {
 struct Col(&'static str, usize, bool, usize);
 
 enum Ask {
-    End { pid: i32, started: u64, name: String },
-    Save,
+    End {
+        pid: i32,
+        started: u64,
+        name: String,
+    },
+    /// The name typed so far. None means: as ggtop starts.
+    Save(String),
 }
 
 pub struct App {
     pub system: System,
     pub table: Table,
+    pub gpus: Gpus,
+    sensors: Sensors,
+    pub panels: Vec<Panel>,
+    /// The name of the layout on show.
+    pub layout: String,
+    /// Where the window is, if there is one.
+    pub place: Option<Place>,
+    /// Choosing panels, at this one.
+    editing: Option<usize>,
+    /// How fast each core runs, in GHz.
+    speeds: Vec<f64>,
     pub colours: Colours,
+    recoloured: bool,
     own: Own,
     pages: Vec<Page>,
     hits: Vec<(Area, To)>,
@@ -74,6 +103,7 @@ pub struct App {
     io: Job,
     deep: Job,
     dear: Job,
+    warm: Job,
     soon: bool,
     /// The next look is the second one that shares need.
     again: bool,
@@ -115,10 +145,19 @@ fn scaled<'a>(line: impl Iterator<Item = &'a f32>, least: f32) -> Vec<f32> {
 
 impl App {
     pub fn new(colours: Colours) -> App {
+        let gpus = Gpus::find();
         App {
             system: System::new(),
             table: Table::new(),
+            panels: Panel::usual(!gpus.all.is_empty()),
+            gpus,
+            sensors: Sensors::default(),
+            layout: String::new(),
+            place: None,
+            editing: None,
+            speeds: vec![],
             colours,
+            recoloured: false,
             own: Own::new(),
             pages: vec![Page::new(View::Now)],
             hits: vec![],
@@ -134,6 +173,7 @@ impl App {
             io: Job::new(2.0, 0.2),
             deep: Job::new(2.0, 0.15),
             dear: Job::new(6.0, 0.15),
+            warm: Job::new(6.0, 0.1),
             soon: true,
             again: false,
             quit: false,
@@ -143,6 +183,10 @@ impl App {
 
     fn page(&mut self) -> &mut Page {
         self.pages.last_mut().expect("the first page is never closed")
+    }
+
+    fn page_ref(&self) -> &Page {
+        self.pages.last().expect("the first page is never closed")
     }
 
     // ---- looking
@@ -159,22 +203,43 @@ impl App {
             self.io.soon();
             self.deep.soon();
         }
-        if self.table.looks() == 1 {
-            self.look.soon();
+        // Panels that are not on show cost nothing.
+        let first = self.pages.len() == 1;
+        let on = |p| first && self.panels.contains(&p);
+        let (gpu, warm) = (matches!(self.page_ref().view, View::Gpu), matches!(self.page_ref().view, View::Sensors));
+        let (summary, cores) = (on(Panel::Summary), on(Panel::Cores));
+        let needs_table = !first || summary || on(Panel::Programs);
+        let needs_gpu = gpu || warm || on(Panel::Gpu) || on(Panel::Heat);
+        if needs_table {
+            if self.table.looks() == 1 {
+                self.look.soon();
+            }
+            if self.look.due() || self.table.looks() == 0 {
+                self.look.run(|| sys::raised(|| self.table.look()));
+            }
         }
-        if self.look.due() {
-            self.look.run(|| self.table.look());
+        // Started outside of `raised`: NVIDIA's tool runs with the person's own rights.
+        self.gpus.look(needs_gpu, gpu);
+        if gpu && self.dear.due() {
+            let pids: Vec<i32> = self.table.all.values().filter(|p| !p.kernel).map(|p| p.pid).collect();
+            self.dear.run(|| sys::raised(|| self.gpus.look_users(&pids)));
+        }
+        if (warm || on(Panel::Heat)) && self.warm.due() {
+            self.warm.run(|| sys::raised(|| self.sensors.look()));
+        }
+        if cores || matches!(self.page_ref().view, View::Cpu) {
+            self.speeds = speeds(self.system.cores.len());
         }
         let page = self.pages.last_mut().expect("the first page is never closed");
         let tab = page.tab;
         match &mut page.view {
             View::Disk if self.io.due() => {
-                self.io.run(|| self.table.look_io());
+                self.io.run(|| sys::raised(|| self.table.look_io()));
             }
             View::Net if self.dear.due() => {
                 let table = &self.table;
                 self.links = self.dear.run(|| {
-                    let owner = inside::owners();
+                    let owner = sys::raised(inside::owners);
                     let name = |i: &Link| {
                         let pid = *owner.get(&i.inode)?;
                         Some((pid, table.all.get(&pid)?.program.clone()))
@@ -194,32 +259,40 @@ impl App {
             View::Process(p) => {
                 if self.deep.due() {
                     self.deep.run(|| {
-                        p.read_facts();
-                        if tab == 0 {
-                            p.read_threads();
-                        }
+                        sys::raised(|| {
+                            p.read_facts();
+                            if tab == 0 {
+                                p.read_threads();
+                            }
+                        });
                     });
                 }
                 if self.dear.due() {
                     self.dear.run(|| {
-                        p.read_share();
-                        match tab {
-                            1 => p.read_files(),
-                            2 => p.read_links(),
-                            3 => p.read_parts(),
-                            4 => p.read_limits(),
-                            _ => {}
-                        }
+                        sys::raised(|| {
+                            p.read_share();
+                            match tab {
+                                1 => p.read_files(),
+                                2 => p.read_links(),
+                                3 => p.read_parts(),
+                                4 => p.read_limits(),
+                                _ => {}
+                            }
+                        });
                     });
                 }
             }
             View::Thread(pid, tid, d) if self.deep.due() => {
-                self.deep.run(|| *d = Deepest::look(*pid, *tid, d.take().map(|d| *d)).map(Box::new));
+                self.deep.run(|| {
+                    *d = sys::raised(|| Deepest::look(*pid, *tid, d.take().map(|d| *d))).map(Box::new);
+                });
             }
             _ => {}
         }
-        self.found = findings(&self.system, &self.table);
-        self.own.look();
+        if summary || !first {
+            self.found = findings(&self.system, &self.table, &self.gpus);
+        }
+        self.own.look(&self.gpus.helpers(), self.gpus.spent);
         if let Some((_, left)) = &mut self.say {
             *left -= 1;
             if *left == 0 {
@@ -235,7 +308,12 @@ impl App {
             To::Cpu => View::Cpu,
             To::Memory => View::Memory,
             To::Disk => View::Disk,
-            To::Net => View::Net,
+            To::Net | To::Panel(Panel::Net) => View::Net,
+            To::Gpu | To::Panel(Panel::Gpu) => View::Gpu,
+            To::Sensors | To::Panel(Panel::Heat) => View::Sensors,
+            To::Panel(Panel::Memory) => View::Memory,
+            To::Panel(Panel::Disk | Panel::Space) => View::Disk,
+            To::Panel(_) => View::Cpu,
             To::Finding(i) => {
                 let to = match self.found.get(i).map(|f| &f.about) {
                     Some(About::Memory) => To::Memory,
@@ -243,6 +321,7 @@ impl App {
                     Some(About::Net) => To::Net,
                     Some(About::Program(p)) => To::Program(p.clone()),
                     Some(About::Cpu) => To::Cpu,
+                    Some(About::Gpu) => To::Gpu,
                     None => return,
                 };
                 return self.open(to);
@@ -364,6 +443,9 @@ impl App {
             return self.answer(ask, e);
         }
         self.say = None;
+        if self.editing.is_some() {
+            return self.edit(e);
+        }
         if self.help {
             self.help = false;
             return;
@@ -432,6 +514,14 @@ impl App {
         match c {
             'q' => self.quit = true,
             '?' | 'h' => self.help = true,
+            '5' | 'u' => self.open_from_top(To::Gpu),
+            '6' | 't' => self.open_from_top(To::Sensors),
+            'e' => {
+                self.stop_finding();
+                self.pages.truncate(1);
+                self.editing = Some(0);
+            }
+            'x' if self.pages.len() == 1 => self.remove_chosen(),
             'j' => self.handle(Event::Down),
             ' ' => self.handle(Event::Enter),
             '1' | 'p' => self.open_from_top(To::Cpu),
@@ -456,9 +546,10 @@ impl App {
             }
             'c' => {
                 self.colours = self.colours.next();
+                self.recoloured = true;
                 self.say(format!("Colours: {}. Press s to keep them.", self.colours.name()));
             }
-            's' => self.ask = Some(Ask::Save),
+            's' => self.ask = Some(Ask::Save(String::new())),
             'k' => self.ask_end(),
             _ => {}
         }
@@ -508,18 +599,44 @@ impl App {
                     Ok(()) if k == 'f' => format!("{name} ({pid}) was ended by force."),
                     Ok(()) => format!("{name} ({pid}) was asked to end."),
                     Err(e) if e.raw_os_error() == Some(libc::EPERM) => {
-                        format!("{name} ({pid}) belongs to somebody else. Start ggtop with sudo.")
+                        format!("{name} ({pid}) belongs to somebody else. Ending it needs sudo.")
                     }
                     Err(e) if e.raw_os_error() == Some(libc::ESRCH) => format!("{name} ({pid}) had already ended."),
                     Err(e) => format!("{name} ({pid}): {e}"),
                 });
             }
-            (Ask::Save, Event::Key('y')) => {
-                let r = prefs::save(self.colours, true);
-                self.say(r.unwrap_or_else(|e| e));
+            (Ask::Save(mut name), Event::Key(k)) => {
+                if name.len() < 24 {
+                    name.extend(k.to_lowercase());
+                }
+                self.ask = Some(Ask::Save(name));
+            }
+            (Ask::Save(mut name), Event::Erase) => {
+                name.pop();
+                self.ask = Some(Ask::Save(name));
+            }
+            (Ask::Save(name), Event::Enter) => {
+                let r = prefs::save(&self.keep(&name), true);
+                if r.is_ok() {
+                    self.layout.clone_from(&name);
+                }
+                self.say(match r {
+                    Ok(t) if name.is_empty() => t,
+                    Ok(t) => format!("Start it with: ggtop {name}   {t}"),
+                    Err(e) => e,
+                });
             }
             _ => self.say("Nothing was changed.".into()),
         }
+    }
+
+    /// What `s` keeps: the panels, the place of the window, and colours if they were changed.
+    fn keep(&self, name: &str) -> Vec<Keep> {
+        let mut all = vec![Keep::Layout(name.into(), Layout { panels: self.panels.clone(), place: self.place })];
+        if self.recoloured {
+            all.push(Keep::Colours(self.colours));
+        }
+        all
     }
 
     /// Opens a process by number or a program by name.
@@ -543,6 +660,19 @@ impl App {
     pub fn draw(&mut self, c: &mut Canvas, w: usize, h: usize) {
         c.clear(w, h);
         self.hits.clear();
+        if self.is_bare(w, h) && w >= 12 && h >= 1 {
+            let mut page = self.pages.pop().expect("the first page is never closed");
+            self.draw_now(c, Area::new(0, 0, w, h), &mut page);
+            self.pages.push(page);
+            return;
+        }
+        if self.pages.len() == 1 && self.editing.is_none() && !self.help && w >= 12 && h >= 2 && (w < 46 || h < 12) {
+            // A question or an answer takes the last line.
+            let mut page = self.pages.pop().expect("the first page is never closed");
+            self.draw_now(c, Area::new(0, 0, w, h - 1), &mut page);
+            self.pages.push(page);
+            return self.draw_foot(c);
+        }
         if w < 46 || h < 12 {
             let s = format!("ggtop needs 46 x 12, this is {w} x {h}");
             c.put(0, 0, w, &s, Ink::Watch, false);
@@ -556,6 +686,10 @@ impl App {
         }
         self.draw_head(c);
         let body = Area::new(1, 2, w - 2, h - 3);
+        if self.editing.is_some() {
+            self.draw_edit(c, body);
+            return self.draw_foot(c);
+        }
         // The page is taken out while it is drawn, and put back.
         let mut page = self.pages.pop().expect("the first page is never closed");
         match &page.view {
@@ -564,6 +698,8 @@ impl App {
             View::Memory => self.draw_memory(c, body, &mut page),
             View::Disk => self.draw_disk(c, body, &mut page),
             View::Net => self.draw_net(c, body, &mut page),
+            View::Gpu => self.draw_gpu(c, body, &mut page),
+            View::Sensors => self.draw_sensors(c, body, &mut page),
             View::Program(_) => self.draw_program(c, body, &mut page),
             View::Process(_) => self.draw_process(c, body, &mut page),
             View::Thread(..) => self.draw_thread(c, body, &mut page),
@@ -578,11 +714,14 @@ impl App {
         for (i, p) in self.pages.iter().enumerate() {
             let last = i + 1 == self.pages.len();
             let name = match &p.view {
+                View::Now if !self.layout.is_empty() => self.layout.clone(),
                 View::Now => "now".to_string(),
                 View::Cpu => "processor".into(),
                 View::Memory => "memory".into(),
                 View::Disk => "disk".into(),
                 View::Net => "network".into(),
+                View::Gpu => "graphics".into(),
+                View::Sensors => "sensors".into(),
                 View::Program(n) => n.clone(),
                 View::Process(p) => {
                     let n = self.table.all.get(&p.pid).map_or("ended", |p| &p.program);
@@ -609,15 +748,23 @@ impl App {
             (Some(Ask::End { pid, name, .. }), _) => {
                 (format!("End {name} ({pid})?  y yes   f by force   any other key: no"), Ink::Watch)
             }
-            (Some(Ask::Save), _) => match prefs::save(self.colours, false) {
-                Ok(s) => (format!("Write {s} ?  y yes   any other key: no"), Ink::Watch),
-                Err(e) => (e, Ink::Bad),
-            },
+            (Some(Ask::Save(n)), _) => {
+                let file = prefs::file().map_or("nowhere".into(), |f| f.to_string_lossy().into_owned());
+                (
+                    format!(
+                        "Name for this layout: {n}_   Enter writes it in {file}   no name: the usual start   Esc no"
+                    ),
+                    Ink::Watch,
+                )
+            }
             (_, Some((s, _))) => (s.clone(), Ink::Watch),
+            _ if self.editing.is_some() => {
+                ("Space show or hide   Left Right move   s keep   Esc done".into(), Ink::Dim)
+            }
             _ if self.finding => (format!("Find: {}_   Esc stop", self.find), Ink::Accent),
             _ => {
                 let more = match self.page().view {
-                    View::Now => "/ find   c colours   ? help   q quit",
+                    View::Now => "e panels   / find   s keep   ? help   q quit",
                     View::Process(_) => "Esc back   Tab next   k end it   ? help",
                     View::Thread(..) => "Esc back   ? help",
                     _ => "Esc back   / find   o order   g group   k end   ? help",
@@ -633,105 +780,6 @@ impl App {
         if n + own.len() + 3 < room {
             let ink = if self.own.share > crate::budget::BUDGET * 1.5 { Ink::Watch } else { Ink::Dim };
             c.put_right(n + 2, y, room - n - 1, &own, ink, false);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn card(&mut self, c: &mut Canvas, a: Area, to: To, title: &str, value: &str, note: &str, page: &Page) -> Area {
-        let chosen = page.chosen.as_ref() == Some(&to);
-        c.frame(a, chosen);
-        let mut x = a.x + 2;
-        x += c.put(x, a.y, a.w - 4, &format!(" {title} "), Ink::Text, true);
-        if !value.is_empty() {
-            x += c.put(x, a.y, (a.x + a.w - 2).saturating_sub(x), &format!("{value} "), Ink::Accent, true);
-        }
-        let note = format!(" {note} ");
-        let n = note.chars().count();
-        if n > 2 && x + n + 2 < a.x + a.w {
-            c.put(a.x + a.w - 2 - n, a.y, n, &note, Ink::Dim, false);
-        }
-        self.hits.push((a, to));
-        Area::new(a.x + 2, a.y + 1, a.w - 4, a.h - 2)
-    }
-
-    fn draw_now(&mut self, c: &mut Canvas, a: Area, page: &mut Page) {
-        let mut y = a.y;
-        if self.found.is_empty() {
-            c.put(a.x, y, 2, "●", Ink::Good, false);
-            c.put(a.x + 2, y, a.w - 2, &calm(&self.system), Ink::Text, false);
-            y += 1;
-        }
-        let most = if a.h < 20 { 2 } else { 4 };
-        for i in 0..self.found.len().min(most) {
-            let f = &self.found[i];
-            let ink = if f.level == Level::Bad { Ink::Bad } else { Ink::Watch };
-            let to = To::Finding(i);
-            let line = Area::new(a.x, y, a.w, 1);
-            c.put(a.x, y, 2, "▲", ink, false);
-            c.put(a.x + 2, y, a.w - 4, &f.text, Ink::Text, false);
-            c.put(a.x + a.w - 1, y, 1, "›", Ink::Dim, false);
-            if page.chosen.as_ref() == Some(&to) {
-                c.fill(line, Back::Chosen);
-            }
-            self.hits.push((line, to));
-            y += 1;
-        }
-        y += 1;
-        let room = a.y + a.h - y;
-        let tall = (room / 3).clamp(5, 13).min(room);
-        let low = if room >= tall + 4 { (room / 5).clamp(4, 7) } else { 0 };
-        let half = (a.w - 1) / 2;
-        let (left, right) = ((a.x, half), (a.x + half + 1, a.w - half - 1));
-
-        let s = &self.system;
-        let hot = s.heat.map_or(String::new(), |h| format!(" · {h:.0}°C"));
-        let note = format!("{} cores{hot}", s.cores.len());
-        let (value, line) = (part(s.all.busy()), s.cpu_line.0.iter().copied().collect::<Vec<_>>());
-        let ink = heat(s.cpu_line.recent(3));
-        let g = self.card(c, Area::new(left.0, y, left.1, tall), To::Cpu, "Processor", &value, &note, page);
-        c.graph(g, &line, ink);
-
-        let m = &self.system.memory;
-        let swap = if m.swap_used() > 0 { format!(" · {} in swap", bytes(m.swap_used())) } else { String::new() };
-        let note = format!("{} of {}{swap}", bytes(m.used()), bytes(m.total));
-        let (value, share) = (part(m.share()), m.share());
-        let line: Vec<f32> = self.system.memory_line.0.iter().copied().collect();
-        let g = self.card(c, Area::new(right.0, y, right.1, tall), To::Memory, "Memory", &value, &note, page);
-        c.graph(g, &line, heat(share - 0.05));
-        y += tall;
-
-        if low > 0 {
-            let s = &self.system;
-            let busiest = s.disks.iter().filter(|d| d.is_real()).map(|d| d.busy).fold(0.0, f64::max);
-            let (note, two) = (
-                format!("{:.0}% busy", busiest * 100.0),
-                [
-                    (
-                        "read",
-                        s.disks.iter().filter(|d| d.is_real()).map(|d| d.read).sum(),
-                        scaled(s.read_line.0.iter(), 1e6),
-                    ),
-                    (
-                        "written",
-                        s.disks.iter().filter(|d| d.is_real()).map(|d| d.write).sum(),
-                        scaled(s.write_line.0.iter(), 1e6),
-                    ),
-                ],
-            );
-            let (down, up) = s.traffic();
-            let net =
-                [("↓ in", down, scaled(s.down_line.0.iter(), 1e5)), ("↑ out", up, scaled(s.up_line.0.iter(), 1e5))];
-            let g = self.card(c, Area::new(left.0, y, left.1, low), To::Disk, "Disk", "", &note, page);
-            pair(c, g, two);
-            let g = self.card(c, Area::new(right.0, y, right.1, low), To::Net, "Network", "", "", page);
-            pair(c, g, net);
-            y += low;
-        }
-        let left = (a.y + a.h).saturating_sub(y);
-        page.order = self.hits.iter().map(|h| h.1.clone()).filter(|t| !matches!(t, To::Crumb(_))).collect();
-        if left >= 3 {
-            let list: Vec<Program> = self.table.programs.iter().take(left - 2).cloned().collect();
-            self.programs(c, Area::new(a.x, y + 1, a.w, left - 1), &list, page, false);
         }
     }
 
@@ -770,13 +818,16 @@ impl App {
         y += rows;
         let wait =
             s.pressure[0].map_or(String::new(), |p| format!("   ready but no core free {} of the time", part(p.some)));
+        let fast = self.speeds.iter().copied().fold(0.0, f64::max);
+        let fast = if fast > 0.0 { format!("   up to {fast:.1} GHz now") } else { String::new() };
         let facts = format!(
-            "{} switches a second   {:.0} new processes a second   load {:.2} {:.2} {:.2}{wait}",
+            "{} switches a second   {:.0} new processes a second   load {:.2} {:.2} {:.2}{wait}{fast}   {} open files",
             count(s.switches as u64),
             s.started,
             s.load[0],
             s.load[1],
-            s.load[2]
+            s.load[2],
+            count(s.open_files)
         );
         c.put(a.x, y, a.w, &facts, Ink::Dim, false);
         self.list_all(c, below(a, y + 2), page);
@@ -866,10 +917,10 @@ impl App {
             .map(|(p, r, w)| (p.program.clone(), p.pid, p.started, r, w))
             .collect();
         if list.is_empty() {
-            let t = if sys::user() == 0 {
+            let t = if sys::sees_all() {
                 "Nothing reads or writes right now."
             } else {
-                "None of your own programs reads or writes right now. To see everybody's, start ggtop with sudo."
+                "None of your own programs reads or writes right now. To see everybody's, see: ggtop --help"
             };
             c.put(area.x, area.y, area.w, t, Ink::Dim, false);
         }
@@ -918,6 +969,18 @@ impl App {
             c.put(a.x + 17, y, a.w - 17, &t, Ink::Dim, false);
             y += 1;
         }
+        let sig = self
+            .system
+            .signal
+            .as_ref()
+            .map(|(n, d)| format!("{n} hears its access point {}: {d:.0} dBm", now::hears(*d)));
+        let again = (self.system.resent > 0.001)
+            .then(|| format!("{} of what was sent had to be sent again", part(self.system.resent)));
+        let t: Vec<String> = [sig, again].into_iter().flatten().collect();
+        if !t.is_empty() {
+            c.put(a.x, y, a.w, &t.join("   "), Ink::Dim, false);
+            y += 1;
+        }
         let low = self.find.to_lowercase();
         let links = std::mem::take(&mut self.links);
         let list: Vec<_> = links
@@ -935,9 +998,9 @@ impl App {
             .enumerate()
             .map(|(i, l)| l.1.as_ref().map_or(To::Row(i), |p| To::Process(p.0, started(p.0))))
             .collect();
-        let hidden = list.iter().any(|l| l.1.is_none() && l.0.inode != 0) && sys::user() != 0;
+        let hidden = list.iter().any(|l| l.1.is_none() && l.0.inode != 0) && !sys::sees_all();
         if hidden {
-            c.put(a.x, y, a.w, "Start ggtop with sudo to see whose the others are.", Ink::Dim, false);
+            c.put(a.x, y, a.w, "Whose the others are only root sees. See: ggtop --help", Ink::Dim, false);
             y += 1;
         }
         self.list(c, below(a, y + 1), &LINKS, to, page, |i| {
@@ -1256,7 +1319,7 @@ impl App {
         }
         y += 1;
         if d.stack.is_empty() {
-            let t = if sys::user() == 0 {
+            let t = if sys::sees_all() {
                 "It is not inside the kernel."
             } else {
                 "Root also sees the way through the kernel here."
@@ -1354,6 +1417,16 @@ fn link_row(l: &Link) -> Vec<(String, Ink)> {
     ]
 }
 
+/// What each core runs at, in GHz.
+fn speeds(cores: usize) -> Vec<f64> {
+    (0..cores)
+        .filter_map(|i| {
+            let f = crate::proc::sysfs(&format!("devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq"));
+            Some(std::fs::read_to_string(f).ok()?.trim().parse::<f64>().ok()? / 1e6)
+        })
+        .collect()
+}
+
 fn below(a: Area, y: usize) -> Area {
     Area { y, h: (a.y + a.h).saturating_sub(y), ..a }
 }
@@ -1377,18 +1450,20 @@ fn pair(c: &mut Canvas, a: Area, two: [(&str, f64, Vec<f32>); 2]) {
 }
 
 fn help(c: &mut Canvas) {
-    const HELP: [(&str, &str); 16] = [
+    const HELP: [(&str, &str); 18] = [
         ("arrows, mouse", "choose"),
         ("Enter, click", "open: one step further down"),
         ("Esc, Left", "one step back up"),
         ("Tab", "next part of a process"),
-        ("1 2 3 4", "processor, memory, disk, network"),
+        ("1 to 6", "processor, memory, disk, network, graphics, sensors"),
+        ("e", "choose the panels of the first page"),
+        ("x", "remove the chosen panel"),
         ("/", "find by name"),
         ("o", "order: by processor or by memory"),
         ("g", "programs, or each process on its own"),
         ("k", "end a process (asks first)"),
         ("c", "colours: your terminal's, Grandt Gruppe's, none"),
-        ("s", "keep the colours, in your shell's dotfile (asks first)"),
+        ("s", "keep panels, colours and place, with a name (asks first)"),
         ("q", "quit"),
         ("", ""),
         ("% of a core", "100% is one core working all the time"),

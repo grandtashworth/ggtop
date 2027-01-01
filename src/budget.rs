@@ -55,15 +55,23 @@ pub struct Own {
     pub known: bool,
     pub memory: u64,
     looks: u32,
+    helpers: Vec<(u32, u64)>,
+    ended: u64,
 }
 
 impl Own {
     pub fn new() -> Own {
-        Own { past: VecDeque::new(), share: 0.0, known: false, memory: 0, looks: 0 }
+        Own { past: VecDeque::new(), share: 0.0, known: false, memory: 0, looks: 0, helpers: vec![], ended: 0 }
     }
 
-    pub fn look(&mut self) {
-        let now = (Instant::now(), sys::own_time());
+    /// Programs that ggtop keeps running count as ggtop.
+    pub fn look(&mut self, helpers: &[u32], spent: u64) {
+        let read = |pid: u32, f: &str| std::fs::read_to_string(format!("/proc/{pid}/{f}")).unwrap_or_default();
+        let gone = |h: &&(u32, u64)| !helpers.contains(&h.0);
+        self.ended += self.helpers.iter().filter(gone).map(|h| h.1).sum::<u64>();
+        self.helpers = helpers.iter().map(|h| (*h, crate::proc::used_by(*h))).collect();
+        let all = sys::own_time() + self.ended + spent + self.helpers.iter().map(|h| h.1).sum::<u64>();
+        let now = (Instant::now(), all);
         self.past.push_back(now);
         while self.past.len() > 2 && now.0 - self.past[0].0 > Duration::from_secs(60) {
             self.past.pop_front();
@@ -72,12 +80,15 @@ impl Own {
         let gap = (now.0 - was.0).as_secs_f64();
         self.known = gap > 8.0;
         if self.known {
-            self.share = (now.1 - was.1) as f64 / 1e9 / gap;
+            self.share = now.1.saturating_sub(was.1) as f64 / 1e9 / gap;
         }
         if self.looks.is_multiple_of(8) {
             // Its own, wherever the other numbers come from.
-            let t = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
-            self.memory = t.split(' ').nth(1).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) * sys::page();
+            let pages = |t: String| t.split(' ').nth(1).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+            let own = std::process::id();
+            // The same library in several helpers is in memory once.
+            let share = |h: &u32| crate::proc::kb(&read(*h, "smaps_rollup"), "Pss").unwrap_or(0);
+            self.memory = pages(read(own, "statm")) * sys::page() + helpers.iter().map(share).sum::<u64>();
         }
         self.looks = self.looks.wrapping_add(1);
     }

@@ -1,5 +1,6 @@
 //! What a person who knows computers would point at first.
 
+use crate::gpu::Gpus;
 use crate::system::System;
 use crate::table::Table;
 use crate::text::{bytes, many, rate};
@@ -16,6 +17,7 @@ pub enum About {
     Memory,
     Disk,
     Net,
+    Gpu,
     Program(String),
 }
 
@@ -25,7 +27,7 @@ pub struct Finding {
     pub about: About,
 }
 
-pub fn findings(s: &System, t: &Table) -> Vec<Finding> {
+pub fn findings(s: &System, t: &Table, g: &Gpus) -> Vec<Finding> {
     let mut out = vec![];
     let mut say = |level, text: String, about| out.push(Finding { level, text, about });
     let cores = s.cores.len().max(1) as f64;
@@ -87,6 +89,30 @@ pub fn findings(s: &System, t: &Table) -> Vec<Finding> {
     }
     for c in s.cards.iter().filter(|c| c.is_real() && c.errors > 1.0) {
         say(Level::Watch, format!("{} has {:.0} errors a second.", c.name, c.errors), About::Net);
+    }
+    if let Some((name, d)) = s.signal.as_ref().filter(|s| s.1 < -80.0) {
+        say(Level::Watch, format!("The Wi-Fi signal is very weak on {name}: {d:.0} dBm."), About::Net);
+    }
+    if s.resent > 0.05 {
+        let share = s.resent * 100.0;
+        say(Level::Watch, format!("The network loses data: {share:.0}% had to be sent again."), About::Net);
+    }
+    for m in &s.broken_sets {
+        say(Level::Bad, format!("The RAID set {m} is missing a disk."), About::Disk);
+    }
+    if s.slowed > 0.0 {
+        say(Level::Watch, "The processor slows itself down to stay cool.".into(), About::Cpu);
+    }
+    for g in &g.all {
+        let heat = g.heat.map_or(String::new(), |h| format!(" ({h:.0}°C)"));
+        if g.slowed == "to stay cool" {
+            say(Level::Watch, format!("The {} is hot{heat} and slows itself down.", g.name), About::Gpu);
+        } else if g.heat.is_some_and(|h| h >= 92.0) {
+            say(Level::Watch, format!("The {} is hot{heat}.", g.name), About::Gpu);
+        }
+        if g.total > 0 && g.memory_share() > 0.95 {
+            say(Level::Watch, format!("The memory of the {} is full: {}.", g.name, bytes(g.used)), About::Gpu);
+        }
     }
     let stuck = t.all.values().filter(|p| p.state == b'Z').count();
     if stuck > 20 {

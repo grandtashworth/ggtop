@@ -52,7 +52,7 @@ jobs:
           rustup toolchain install stable --profile minimal && rustup default stable
           rustup target add ${{ matrix.arch }}-unknown-linux-musl
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends musl-tools xvfb xdotool imagemagick >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends musl-tools xvfb xdotool openbox x11-utils imagemagick >/dev/null
       - run: cargo test --locked
       - run: cargo build --locked --release --target ${{ matrix.arch }}-unknown-linux-musl
       - name: The program, the window and the budget
@@ -68,6 +68,8 @@ jobs:
           cp target/$t/release/ggtop README.md LICENSE CHANGELOG.md packaging/ggtop.1 packaging/ggtop.desktop packaging/ggtop.svg assets/OFL-ibmplexmono.txt $d/
           tar czf dist/$d.tar.gz --owner=0 --group=0 $d
           sudo dpkg -i dist/*.deb && ggtop --version && ggtop --once && man -w ggtop
+          test "$(stat -c '%a %U' /usr/bin/ggtop)" = '4755 root'
+          ggtop 1 --snapshot - --keys "$(printf '\t')~" > inside.txt; ! grep -i 'only root' inside.txt
       - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.arch }}

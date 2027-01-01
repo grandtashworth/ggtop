@@ -24,6 +24,7 @@ PROGRAMS = [
     ("prometheus", "/usr/bin/prometheus --storage.tsdb.retention=30d", 1, .035, 540 * MB, .5, "prometheus.service", 14),
     ("java", "java -Xmx4g -jar /opt/search/search.jar", 1, .22, 3900 * MB, .5, "search.service", 64),
     ("restic", "restic backup /srv", 1, .33, 260 * MB, .3, "backup.service", 12),
+    ("ollama", "/usr/bin/ollama runner --model mistral", 1, .12, 1700 * MB, .4, "ollama.service", 9),
     ("sshd", "sshd: maria [priv]", 3, .001, 9 * MB, 0, "ssh.service", 1),
     ("bash", "-bash", 2, 0, 5 * MB, 0, "session-7.scope", 1),
     ("systemd-journal", "/usr/lib/systemd/systemd-journald", 1, .008, 84 * MB, .5, "systemd-journald.service", 1),
@@ -81,6 +82,16 @@ class Demo:
         put(self.s + "/class/hwmon/hwmon0/name", "k10temp\n")
         for d in ("nvme0n1", "sda"):
             os.makedirs(f"{self.s}/block/{d}", exist_ok=True)
+        g = self.s + "/class/drm/card0/device"
+        for f, v in (("vendor", "0x1002"), ("device", "0x744c"), ("product_name", "Radeon PRO W7800"), ("uevent", "PCI_SLOT_NAME=0000:03:00.0"),
+                     ("mem_info_vram_total", 32 * GB), ("hwmon/hwmon3/power1_cap", 260_000_000), ("power/runtime_status", "active")):
+            put(f"{g}/{f}", f"{v}\n")
+        for n, (chip, more) in enumerate((("nvme", {"temp1_input": 48850, "temp1_crit": 84850, "device/model": "Samsung PM9A3"}),
+                                          ("nct6775", {"fan1_input": 1180, "fan1_label": "Front fan", "fan2_input": 1420, "fan2_label": "Rear fan"}))):
+            for f, v in dict(name=chip, **more).items():
+                put(f"{self.s}/class/hwmon/hwmon{n + 1}/{f}", f"{v}\n")
+        for i in range(CORES):
+            put(f"{self.s}/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq", f"{2_800_000 + i * 90_000}\n")
         self.links()
 
     def once(self, p):
@@ -104,6 +115,9 @@ class Demo:
         link(d + "/fd/3", "anon_inode:[eventpoll]")
         link(d + "/fd/4", f"socket:[{p['pid'] * 10}]")
         link(d + "/fd/5", f"socket:[{p['pid'] * 10 + 1}]")
+        if p["name"] == "ollama":
+            link(d + "/fd/6", "/dev/dri/renderD128")
+            p["engine"] = 0
         if "invoices" in p["cmd"]:
             for i, f in enumerate(["/srv/jobs/invoices.py", "/srv/jobs/2026-12/orders.csv", "/srv/jobs/2026-12/invoices.pdf.part",
                                    "/usr/share/fonts/truetype/ibm-plex/IBMPlexSans-Regular.ttf", "/tmp/invoices-7f3a (deleted)"]):
@@ -176,6 +190,15 @@ class Demo:
             f"  eth0: {n[0]} 1 0 0 0 0 0 0 {n[1]} 1 0 0 0 0 0 0\n")
         put(self.p + "/loadavg", f"{busy * 1.05:.2f} 2.91 2.64 4/612 99999\n")
         put(self.p + "/uptime", f"{BOOT + self.t:.2f} 1.00\n")
+        gpu, g = max(.02, min(1, .62 + .5 * self.wave(3, 14, 5))), self.s + "/class/drm/card0/device"
+        for f, v in (("gpu_busy_percent", gpu * 100), ("mem_info_vram_used", 19.4 * GB), ("hwmon/hwmon3/temp1_input", 52000 + gpu * 19000),
+                     ("hwmon/hwmon3/power1_average", (40 + gpu * 190) * 1e6), ("hwmon/hwmon3/freq1_input", (600 + gpu * 1800) * 1e6),
+                     ("hwmon/hwmon3/fan1_input", 900 + gpu * 900)):
+            put(f"{g}/{f}", f"{int(v)}\n")
+        for p in self.procs:
+            if p["name"] == "ollama":
+                p["engine"] += gpu * .96 * dt * 1e9
+                put(f"{self.p}/{p['pid']}/fdinfo/6", f"pos: 0\ndrm-driver: amdgpu\ndrm-client-id: 7\ndrm-engine-gfx: {int(p['engine'])} ns\ndrm-resident-vram: {int(19.1 * GB) >> 10} KiB\n")
         for name, v in (("cpu", 2.1), ("memory", 0), ("io", 4.4)):
             put(f"{self.p}/pressure/{name}", f"some avg10={v:.2f} avg60=0.00 avg300=0.00 total=1\nfull avg10={v / 3:.2f} avg60=0.00 avg300=0.00 total=1\n")
         put(self.s + "/class/hwmon/hwmon0/temp1_input", f"{int(54000 + 4000 * self.wave(2, 30))}\n")

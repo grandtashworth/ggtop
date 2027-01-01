@@ -154,3 +154,100 @@ pub fn signal(pid: i32, sig: i32, still_it: impl Fn() -> bool) -> io::Result<()>
 fn check(r: i32) -> io::Result<()> {
     if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
+
+// ---- rights
+//
+// Installed with the setuid bit, ggtop starts as root. It becomes the person who started
+// it before it does anything else, and keeps only the right to look, which is off except
+// inside `raised`. So dotfiles, signals, the window and other programs are all handled
+// with the person's own rights, and nobody can use ggtop to become root.
+
+const LOOK: [u32; 3] =
+    [2 /* DAC_READ_SEARCH */, 19 /* SYS_PTRACE */, 21 /* SYS_ADMIN, for kernel stacks */];
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Caps {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+fn caps() -> [Caps; 2] {
+    let (head, mut c) = ([0x2008_0522u32, 0], [Caps::default(); 2]);
+    unsafe { libc::syscall(libc::SYS_capget, &head, &mut c) };
+    c
+}
+
+fn set_caps(permitted: u32, effective: u32) -> io::Result<()> {
+    let head = [0x2008_0522u32, 0];
+    let c = [Caps { effective, permitted, inheritable: 0 }, Caps::default()];
+    unsafe { check(libc::syscall(libc::SYS_capset, &head, &c) as i32) }
+}
+
+/// The first thing the program does. `Err` means it must not go on.
+pub fn settle() -> io::Result<()> {
+    unsafe {
+        let (real, now) = (libc::getuid(), libc::geteuid());
+        if real == 0 {
+            return Ok(());
+        }
+        if now == 0 {
+            check(libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0))?;
+            check(libc::setresuid(real, real, real))?;
+            check(libc::prctl(libc::PR_SET_KEEPCAPS, 0, 0, 0, 0))?;
+            if libc::setuid(0) == 0 {
+                return Err(io::Error::other("root could not be given up"));
+            }
+        }
+    }
+    let keep = caps()[0].permitted & LOOK.iter().fold(0, |m, c| m | 1 << c);
+    set_caps(keep, 0)
+}
+
+/// For good. Somebody who chooses which files are read must read them as themselves.
+pub fn forget_rights() -> io::Result<()> {
+    if user() == 0 { Ok(()) } else { set_caps(0, 0) }
+}
+
+/// May it see inside everybody's processes?
+pub fn sees_all() -> bool {
+    user() == 0 || caps()[0].permitted & 1 << 19 != 0
+}
+
+/// Only for reading what the kernel says. Never for files a person can name, and never
+/// around starting a program.
+pub fn raised<T>(f: impl FnOnce() -> T) -> T {
+    let may = if user() == 0 { 0 } else { caps()[0].permitted };
+    if may == 0 {
+        return f();
+    }
+    let _ = set_caps(may, may);
+    let r = f();
+    if set_caps(may, 0).is_err() {
+        // Going on with more rights than meant is worse than ending.
+        std::process::abort();
+    }
+    r
+}
+
+/// Reading from it gives what is there, and never waits.
+pub fn never_wait(fd: RawFd) {
+    unsafe {
+        let f = libc::fcntl(fd, libc::F_GETFL);
+        libc::fcntl(fd, libc::F_SETFL, f | libc::O_NONBLOCK);
+    }
+}
+
+/// A program that ends when ggtop ends, however that happens.
+pub fn tie(c: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        c.pre_exec(|| check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL)));
+    }
+}
+
+/// Holds a program that ggtop itself started, or lets it go on.
+pub fn hold(child: &std::process::Child, still: bool) {
+    unsafe { libc::kill(child.id() as i32, if still { libc::SIGSTOP } else { libc::SIGCONT }) };
+}

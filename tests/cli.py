@@ -49,7 +49,7 @@ class Pages(unittest.TestCase):
 
     def test_now(self):
         p = self.page("~~~~")
-        self.has(p, r"atlas · up 41 days, 7 h", r"invoices\.py keeps 1\.\d of 8 cores busy", r"8 cores · \d\d°C", r"of 32\.0 GB",
+        self.has(p, r"atlas · up 41 days, 7 h", r"invoices\.py keeps 1\.\d of 8 cores busy", r"\d\d°C · 8 cores", r"of 32\.0 GB",
                  r"postgres +14 ", r"read [\d.]+ MB/s", r"ggtop itself")
 
     def test_a_finding_leads_to_its_cause(self):
@@ -67,6 +67,36 @@ class Pages(unittest.TestCase):
         self.assertNotIn("nvme0n1p1", self.page("3~"))
         self.has(self.page("4~"), r"nginx +tcp +listens +0\.0\.0\.0:443", r"127\.0\.0\.1:5432")
         self.has(self.page("~", "nginx"), r"now › nginx", r"in 8 processes")
+
+    def test_graphics_and_sensors(self):
+        p = self.page("5~~~~~~")
+        self.has(p, r"Radeon PRO W7800 +\d+% busy", r"memory 19\.4 GB of 32\.0 GB \(61%\)", r"of 260 W", r"fan \d+ rpm")
+        self.has(self.page("5" + "~" * 28), r"ollama +\d+ +[\d.]+% +19\.1 GB")
+        self.has(self.page("6~"), r"Samsung PM9A3 +━+ +49°C", r"Front fan .*1180 rpm", r"nearest to its limit")
+
+    def test_panels_by_name(self):
+        p = self.page("~~", "gpu", size="60x9")
+        self.has(p, r"^╭─ Radeon PRO W7800 \d+%", r"busy +memory 61%")
+        self.assertNotIn("ggtop", p)
+        p = self.page("~~", "sensors", "net", "cores", "space", "waiting")
+        self.has(p, r"Sensors", r"Network", r"Cores", r"GHz", r"Waiting for")
+        self.assertNotIn("Program ", p)
+        self.assertLess(p.index("Sensors"), p.index("Network"))
+        # A word that is a panel wins, unless it is asked for as a program.
+        self.has(self.page("~", "-p", "nginx"), r"now › nginx")
+        for size in ("12x3", "30x5", "36x60", "200x5", "300x90"):
+            for panels in (["gpu"], ["cpu", "gpu", "disk", "cores"], [n for n in "summary cpu memory gpu disk network cores sensors space waiting programs".split()]):
+                self.page("~", *panels, size=size)
+
+    def test_panels_by_hand(self):
+        p = self.page("~e_ ")
+        self.has(p, r"\[ \] cpu", r"\[x\] memory")
+        self.assertNotIn("Processor", self.page("~e_ <~"))
+        self.has(self.page("~e_}<~"), r"Memory [^\n]*Processor")
+        # Chosen with the arrows, then removed.
+        p = self.page("~__x~")
+        self.has(p, r"Removed \w+\. e brings it back")
+        self.has(self.page("~eeq"), r"Processor")
 
     def test_process(self):
         self.has(self.page("~~", self.pid), r"started 24 minutes ago", r"invoices\.service", r"init 1 › invoices\.py", r"csv-reader", r"11 open, at most 65536")
@@ -310,6 +340,60 @@ class Commands(unittest.TestCase):
             self.assertIn(says, r.stderr)
         self.assertRegex(self.run_it("--version").stdout, r"^ggtop \d+\.\d+\.\d+\n$")
 
+    def test_nvidia(self):
+        """Through a made-up nvidia-smi: what it says, and that it ends with ggtop."""
+        with tempfile.TemporaryDirectory() as d:
+            demo.put(d + "/sys/class/drm/card0/device/vendor", "0x10de\n")
+            tool = d + "/nvidia-smi"
+            pathlib.Path(tool).write_text("""#!/bin/sh
+echo $$ >> "$(dirname "$0")/pids"
+case "$*" in
+*power.draw*) echo "0, 151.20, 1050, 5005"; exit ;;
+*query*) echo "0, NVIDIA GeForce GTX 9999, 11264, 77, 250.00, 3, 16, 0x0000000000000020, 91" ;;
+dmon*) printf '# gpu     sm    mem    enc    dec     fb\\n# Idx      %%      %%      %%      %%     MB\\n    0     97     26      0      0   5632\\n' ;;
+pmon*) printf '# gpu         pid   type     sm     fb    command\\n# Idx           #    C/G      %%     MB    name\\n    0       %s     C     88   5000    me\\n' "$PPID" ;;
+esac
+exec sleep 60
+""")
+            os.chmod(tool, 0o755)
+            r = self.run_it("--sys", d + "/sys", "--snapshot", "-", "--keys", "~~5~~~~", PATH=d + ":" + os.environ["PATH"])
+            for w in (r"GTX 9999 +97% busy", r"5\.5 GB of 11\.0 GB \(50%\)", r"91°C +fan 77% +151 of 250 W", r"1050 MHz", r"slowed down to stay cool", r"ggtop +\d+ +computing +88% +4\.9 GB"):
+                self.assertRegex(r.stdout, w)
+            pids = pathlib.Path(d + "/pids").read_text().split()
+            self.assertGreaterEqual(len(pids), 3)
+            for p in pids:
+                self.assertFalse(os.path.exists("/proc/" + p), "it left a helper behind")
+            r = self.run_it("--sys", d + "/sys", "--snapshot", "-", "--keys", "~~", "gpu", PATH="/nowhere")
+            self.assertIn("nvidia-smi, is not installed", r.stdout)
+
+    def test_layouts(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(HOME=home, SHELL="/bin/bash", GGTOP_COLOURS="", GGTOP_PANELS="")
+            rc = pathlib.Path(home + "/.bashrc")
+            rc.write_text("mine\n")
+            r = self.run_it("disk", "cores", "--geometry", "60x14+1800+0", "--save-as", "corner", **env)
+            self.assertIn("corner=disk,cores@60x14+1800+0", r.stdout)
+            self.assertEqual(rc.read_text(), "mine\n")
+            for a in (["disk", "cores", "--geometry", "60x14+1800+0", "--save-as", "corner"], ["memory", "--save-as", "two"], ["cpu", "--save"]):
+                self.assertEqual(self.run_it(*a, "--execute", **env).returncode, 0)
+            self.assertRegex(self.run_it("--layouts", **env).stdout, r"corner +disk cores +60x14\+1800\+0\ntwo +memory\n")
+            p = self.run_it("corner", "--snapshot", "-", "--keys", "~", **env).stdout
+            self.assertRegex(p, r"ggtop +corner[\s\S]*Disk[\s\S]*Cores")
+            p = self.run_it("--snapshot", "-", "--keys", "~", **env).stdout
+            self.assertTrue("Processor" in p and "Memory" not in p, p)
+            # From inside, by name.
+            self.run_it("memory", "--snapshot", "-", "--keys", "~sthree>", **env)
+            self.assertIn("three=memory", rc.read_text())
+            self.assertEqual(self.run_it("--forget", "two", "--execute", **env).returncode, 0)
+            self.assertNotIn("two=", rc.read_text())
+            self.assertTrue(rc.read_text().startswith("mine\n"))
+            for bad in (["cpu", "--save-as", "gpu"], ["cpu", "--save-as", "a'; rm -rf ~"], ["--forget", "nobody"], ["cpu", "nonsense"]):
+                before = rc.read_text()
+                self.assertEqual(self.run_it(*bad, "--execute", **env).returncode, 1, bad)
+                self.assertEqual(rc.read_text(), before)
+            r = subprocess.run(["bash", "-c", f"cd {home}; tail -n +2 .bashrc > x; . ./x; echo \"$GGTOP_LAYOUTS\""], capture_output=True, text=True)
+            self.assertEqual((r.stderr, r.stdout), ("", "corner=disk,cores@60x14+1800+0 three=memory\n"))
+
     def test_save(self):
         with tempfile.TemporaryDirectory() as home:
             real = home + "/dots"
@@ -322,7 +406,7 @@ class Commands(unittest.TestCase):
             for c in ("grandt", "none"):
                 self.assertEqual(self.run_it("--save", "--colours", c, "--execute", **env).returncode, 0)
                 t = pathlib.Path(real).read_text()
-                self.assertTrue(t.startswith("alias ll='ls -l'\n") and t.count("GGTOP_COLOURS") == 1 and f"={c}\n" in t, t)
+                self.assertTrue(t.startswith("alias ll='ls -l'\n") and t.count("GGTOP_COLOURS") == 1 and f"='{c}'\n" in t, t)
             self.assertTrue(os.path.islink(home + "/.bashrc") and os.stat(real).st_mode & 0o777 == 0o600)
             r = subprocess.run(["bash", "-c", f". {home}/.bashrc; echo $GGTOP_COLOURS"], capture_output=True, text=True)
             self.assertEqual(r.stdout, "none\n")

@@ -31,9 +31,45 @@ pub trait Screen {
     fn size(&self) -> (usize, usize);
     fn show(&mut self, c: &Canvas, colours: Colours) -> std::io::Result<()>;
     fn wait(&mut self, longest: Duration) -> std::io::Result<Vec<Event>>;
+    /// Where its window is.
+    fn place(&self) -> Option<Place> {
+        None
+    }
     /// Nobody can see it now.
     fn hidden(&self) -> bool {
         false
+    }
+}
+
+/// Columns, rows, and where on the screen: `60x14+1800+0`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Place {
+    pub w: u16,
+    pub h: u16,
+    pub at: Option<(i16, i16)>,
+}
+
+impl Place {
+    pub fn read(s: &str) -> Option<Place> {
+        let (w, rest) = s.split_once('x')?;
+        let end = rest.find(['+', '-']).unwrap_or(rest.len());
+        let (h, at) = rest.split_at(end);
+        let at = if at.is_empty() {
+            None
+        } else {
+            let y = at[1..].find(['+', '-'])? + 1;
+            let n = |s: &str| s.trim_start_matches('+').parse().ok();
+            Some((n(&at[..y])?, n(&at[y..])?))
+        };
+        let (w, h) = (w.parse().ok()?, h.parse().ok()?);
+        ((1..=1000).contains(&w) && (1..=1000).contains(&h)).then_some(Place { w, h, at })
+    }
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}x{}", self.w, self.h)?;
+        self.at.map_or(Ok(()), |(x, y)| write!(f, "{x:+}{y:+}"))
     }
 }
 
@@ -156,6 +192,16 @@ mod tests {
 
     fn all(b: &[u8]) -> Vec<Event> {
         keys(&mut b.to_vec(), true)
+    }
+
+    #[test]
+    fn places() {
+        for p in ["60x14+1800+0", "60x14-5+20", "80x24"] {
+            assert_eq!(Place::read(p).unwrap().to_string(), p);
+        }
+        for p in ["", "x", "0x5", "5x5+", "5x5+1", "9999x3", "5x5+a+b", "5x5+99999+1"] {
+            assert!(Place::read(p).is_none(), "{p}");
+        }
     }
 
     #[test]

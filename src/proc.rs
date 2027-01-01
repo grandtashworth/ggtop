@@ -71,3 +71,13 @@ pub fn field<'a>(all: &'a str, name: &str) -> Option<&'a str> {
 pub fn kb(all: &str, name: &str) -> Option<u64> {
     field(all, name)?.split_whitespace().next()?.parse::<u64>().ok().map(|n| n * 1024)
 }
+
+/// Nanoseconds a program that ggtop started has used. The file of the process itself has
+/// only its first thread, and NVIDIA's tool works in a second one.
+pub fn used_by(pid: u32) -> u64 {
+    let threads = std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten();
+    threads
+        .filter_map(|t| std::fs::read_to_string(t.path().join("schedstat")).ok())
+        .filter_map(|t| t.split(' ').next()?.parse::<u64>().ok())
+        .sum()
+}

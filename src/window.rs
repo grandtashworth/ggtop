@@ -2,13 +2,14 @@
 //! install and none to load. On Wayland, XWayland answers.
 
 use crate::canvas::{Area, Canvas};
-use crate::input::{Colours, Event, Screen};
+use crate::input::{Colours, Event, Place, Screen};
 use crate::paint::Painter;
 use crate::sys;
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::time::Duration;
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::properties::WmSizeHints;
 use x11rb::protocol::Event as X;
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
@@ -17,6 +18,7 @@ use x11rb::wrapper::ConnectionExt as _;
 pub struct Window {
     x: RustConnection,
     id: u32,
+    root: u32,
     gc: u32,
     depth: u8,
     close: u32,
@@ -35,7 +37,7 @@ fn bad(e: impl std::fmt::Display) -> io::Error {
 }
 
 impl Window {
-    pub fn new() -> io::Result<Window> {
+    pub fn new(title: &str, place: Option<Place>) -> io::Result<Window> {
         let signals = sys::signals()?;
         let (x, n) = x11rb::connect(None).map_err(|e| {
             io::Error::other(format!("no graphical desktop was found ({e}). Use ggtop without --window."))
@@ -52,8 +54,15 @@ impl Window {
             .and_then(|r| r.get_value::<f32>("Xft.dpi", "").ok().flatten())
             .unwrap_or(96.0);
         let painter = Painter::new((dpi / 96.0).clamp(0.75, 4.0));
-        let w = (116 * painter.cw).min(s.width_in_pixels as usize * 9 / 10) as u16;
-        let h = (36 * painter.ch).min(s.height_in_pixels as usize * 9 / 10) as u16;
+        let (columns, rows) = place.map_or((116, 36), |p| (p.w as usize, p.h as usize));
+        let w = (columns * painter.cw).min(s.width_in_pixels as usize) as u16;
+        let h = (rows * painter.ch).min(s.height_in_pixels as usize) as u16;
+        // A screen that was unplugged since must not take the window with it.
+        let at = place.and_then(|p| p.at).map(|(x, y)| {
+            let most = |screen: u16, own: u16| i32::from(screen) - i32::from(own).min(40);
+            (i32::from(x).min(most(s.width_in_pixels, w)), i32::from(y).min(most(s.height_in_pixels, h)))
+        });
+        let (x0, y0) = at.unwrap_or((0, 0));
         let (id, gc) = (x.generate_id().map_err(bad)?, x.generate_id().map_err(bad)?);
         let events = EventMask::KEY_PRESS
             | EventMask::BUTTON_PRESS
@@ -62,16 +71,26 @@ impl Window {
             | EventMask::EXPOSURE
             | EventMask::VISIBILITY_CHANGE;
         let look = CreateWindowAux::new().background_pixel(0x0f1115).event_mask(events);
-        x.create_window(s.root_depth, id, s.root, 0, 0, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &look).map_err(bad)?;
+        x.create_window(s.root_depth, id, s.root, x0 as i16, y0 as i16, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &look)
+            .map_err(bad)?;
         x.create_gc(gc, id, &CreateGCAux::new()).map_err(bad)?;
         let atom =
             |n: &str| Ok::<_, io::Error>(x.intern_atom(false, n.as_bytes()).map_err(bad)?.reply().map_err(bad)?.atom);
         let close = atom("WM_DELETE_WINDOW")?;
         let put = |p: u32, t: u32, v: &[u8]| x.change_property8(PropMode::REPLACE, id, p, t, v).map(drop).map_err(bad);
-        put(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into(), b"ggtop")?;
-        put(atom("_NET_WM_NAME")?, atom("UTF8_STRING")?, b"ggtop")?;
+        put(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into(), title.as_bytes())?;
+        put(atom("_NET_WM_NAME")?, atom("UTF8_STRING")?, title.as_bytes())?;
         put(AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into(), b"ggtop\0ggtop\0")?;
         x.change_property32(PropMode::REPLACE, id, atom("WM_PROTOCOLS")?, AtomEnum::ATOM, &[close]).map_err(bad)?;
+        if let Some((x0, y0)) = at {
+            // The place is that of what is inside the frame, as `place` reads it.
+            let hints = WmSizeHints {
+                position: Some((x11rb::properties::WmSizeHintsSpecification::UserSpecified, x0, y0)),
+                win_gravity: Some(Gravity::STATIC),
+                ..WmSizeHints::default()
+            };
+            hints.set_normal_hints(&x, id).map_err(bad)?;
+        }
         let first_key = x.setup().min_keycode;
         let map = x
             .get_keyboard_mapping(first_key, x.setup().max_keycode - first_key + 1)
@@ -83,6 +102,7 @@ impl Window {
         let size = (w as usize / painter.cw, h as usize / painter.ch);
         Ok(Window {
             id,
+            root: s.root,
             gc,
             depth: s.root_depth,
             close,
@@ -191,6 +211,11 @@ impl Window {
 impl Screen for Window {
     fn size(&self) -> (usize, usize) {
         self.size
+    }
+
+    fn place(&self) -> Option<Place> {
+        let t = self.x.translate_coordinates(self.id, self.root, 0, 0).ok()?.reply().ok()?;
+        Some(Place { w: self.size.0 as u16, h: self.size.1 as u16, at: Some((t.dst_x, t.dst_y)) })
     }
 
     fn hidden(&self) -> bool {

@@ -12,7 +12,7 @@ pub const KEEP: usize = 400;
 pub struct History(pub VecDeque<f32>);
 
 impl History {
-    fn push(&mut self, v: f64) {
+    pub fn push(&mut self, v: f64) {
         if self.0.len() == KEEP {
             self.0.pop_front();
         }
@@ -133,6 +133,15 @@ pub struct System {
     pub swap_out: f64,
     pub killed_for_memory: u64,
     pub heat: Option<f64>,
+    /// Times the processor slowed itself down because of heat, a second.
+    pub slowed: f64,
+    /// Parts of what TCP sent that had to be sent again.
+    pub resent: f64,
+    /// Radio cards and how well they hear, in dBm.
+    pub signal: Option<(String, f64)>,
+    /// RAID sets that miss a disk.
+    pub broken_sets: Vec<String>,
+    pub open_files: u64,
     pub cpu_line: History,
     pub memory_line: History,
     pub swap_line: History,
@@ -141,7 +150,7 @@ pub struct System {
     pub down_line: History,
     pub up_line: History,
     last_cores: Vec<[u64; 8]>,
-    last_counts: [u64; 5],
+    last_counts: [u64; 8],
     last: Option<Instant>,
     last_space: Option<Instant>,
     files: Files,
@@ -158,6 +167,10 @@ struct Files {
     uptime: Kept,
     pressure: [Kept; 3],
     heat: Kept,
+    slowed: Kept,
+    snmp: Kept,
+    files: Kept,
+    radio: Kept,
 }
 
 impl System {
@@ -189,6 +202,11 @@ impl System {
             swap_out: 0.0,
             killed_for_memory: 0,
             heat: None,
+            slowed: 0.0,
+            resent: 0.0,
+            signal: None,
+            broken_sets: vec![],
+            open_files: 0,
             cpu_line: History::default(),
             memory_line: History::default(),
             swap_line: History::default(),
@@ -197,7 +215,7 @@ impl System {
             down_line: History::default(),
             up_line: History::default(),
             last_cores: vec![],
-            last_counts: [0; 5],
+            last_counts: [0; 8],
             last: None,
             last_space: None,
             files: Files {
@@ -210,6 +228,10 @@ impl System {
                 uptime: Kept::open(&proc("uptime")),
                 pressure: ["cpu", "memory", "io"].map(|n| Kept::open(&proc(&format!("pressure/{n}")))),
                 heat: Kept::open(&thermometer().unwrap_or_default()),
+                slowed: Kept::open(&sysfs("devices/system/cpu/cpu0/thermal_throttle/package_throttle_count")),
+                snmp: Kept::open(&proc("net/snmp")),
+                files: Kept::open(&proc("sys/fs/file-nr")),
+                radio: Kept::open(&proc("net/wireless")),
             },
             buf: vec![],
         }
@@ -252,11 +274,23 @@ impl System {
             self.pressure[i] = f.read(&mut buf).map(read_pressure);
         }
         self.heat = self.files.heat.read(&mut buf).and_then(|t| t.trim().parse::<f64>().ok()).map(|m| m / 1000.0);
+        let first_number = |t: &str| t.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+        if let Some(n) = self.files.slowed.read(&mut buf).map(first_number) {
+            self.slowed = self.per_second(5, n, gap, first);
+        }
+        if let Some((out, again)) = self.files.snmp.read(&mut buf).and_then(read_tcp) {
+            let (out, again) = (self.per_second(6, out, gap, first), self.per_second(7, again, gap, first));
+            // A handful of packets says nothing about the line.
+            self.resent = if out > 20.0 { again / out } else { 0.0 };
+        }
+        self.open_files = self.files.files.read(&mut buf).map_or(0, first_number);
+        self.signal = self.files.radio.read(&mut buf).and_then(read_signal);
         self.buf = buf;
 
         if self.last_space.is_none_or(|l| now - l > Duration::from_secs(30)) {
             self.last_space = Some(now);
             self.spaces = spaces();
+            self.broken_sets = broken_sets(&text(&proc("mdstat")).unwrap_or_default());
         }
         if first {
             return;
@@ -440,6 +474,37 @@ fn read_memory(t: &str) -> Memory {
     }
 }
 
+/// Packets sent and sent again. A line of names, then one of numbers.
+fn read_tcp(t: &str) -> Option<(u64, u64)> {
+    let mut l = t.lines().filter_map(|l| l.strip_prefix("Tcp: "));
+    let (names, numbers) = (l.next()?, l.next()?);
+    let get = |n: &str| names.split(' ').zip(numbers.split(' ')).find(|p| p.0 == n)?.1.parse().ok();
+    Some((get("OutSegs")?, get("RetransSegs")?))
+}
+
+fn read_signal(t: &str) -> Option<(String, f64)> {
+    let l = t.lines().nth(2)?;
+    let (name, rest) = l.split_once(':')?;
+    let level = rest.split_whitespace().nth(2)?.trim_end_matches('.').parse().ok()?;
+    Some((name.trim().into(), level))
+}
+
+/// "[UU_]" after a set: the third disk is missing.
+fn broken_sets(t: &str) -> Vec<String> {
+    let mut name = "";
+    let mut out = vec![];
+    for l in t.lines() {
+        if let Some((n, _)) = l.split_once(" : ").filter(|_| l.starts_with("md")) {
+            name = n;
+        } else if l.rsplit('[').next().is_some_and(|u| u.contains('_') && u.trim_end().ends_with(']'))
+            && !name.is_empty()
+        {
+            out.push(crate::text::clean(name));
+        }
+    }
+    out
+}
+
 fn read_pressure(t: &str) -> Pressure {
     let get = |kind: &str| {
         t.lines()
@@ -502,6 +567,16 @@ mod tests {
             "MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\nSwapTotal: 50 kB\nSwapFree: 20 kB\n",
         );
         assert_eq!((m.used(), m.swap_used()), (600 * 1024, 30 * 1024));
+    }
+
+    #[test]
+    fn network_and_sets() {
+        assert_eq!(read_tcp("Ip: 1\nTcp: A OutSegs RetransSegs B\nTcp: 1 200 3 4\n"), Some((200, 3)));
+        let radio = "Inter-| sta-|\n face | tus |\nwlp5s0: 0000   59.  -51.  -256        0\n";
+        assert_eq!(read_signal(radio), Some(("wlp5s0".into(), -51.0)));
+        assert_eq!(read_signal("a\nb\n"), None);
+        let md = "Personalities : [raid1]\nmd0 : active raid1 sda1[0]\n  100 blocks [2/1] [U_]\nmd1 : active raid1 sdb1[0]\n  9 blocks [2/2] [UU]\n";
+        assert_eq!(broken_sets(md), ["md0"]);
     }
 
     #[test]
