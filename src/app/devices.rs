@@ -32,7 +32,7 @@ impl App {
                 moving(g.encoder, "encoding"),
                 moving(g.decoder, "decoding"),
                 Some(g.link.clone()).filter(|l| !l.is_empty()),
-                Some(format!("slowed down {}", g.slowed)).filter(|_| !g.slowed.is_empty()),
+                (!g.slowed.is_empty()).then(|| format!("slowed down {}", g.slowed)),
             ];
             let join = |v: &[Option<String>]| v.iter().flatten().cloned().collect::<Vec<_>>().join("   ");
             for t in [join(&one), join(&two)].iter().filter(|t| !t.is_empty()) {
